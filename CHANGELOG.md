@@ -3,6 +3,13 @@
 All notable changes to this screensaver. The version is set in `Cargo.toml`;
 `eld-voxels --version` reads it from there.
 
+## 1.0.2 — 2026-11-11
+
+- The screensaver works again on Omarchy 4.5. Omarchy now sends screensaver
+  windows to a hidden workspace unless the launcher picks one, so ours
+  opened out of sight and quit at once. Each monitor's screensaver now gets
+  its own special workspace, as with Omarchy's own launcher.
+
 ## 1.0.1 — 2026-10-23
 
 - `install.sh` installs Rust when `cargo` is missing, as on a fresh Omarchy
