@@ -1,10 +1,10 @@
 # ELD Voxels: an Omarchy screensaver
 
-Version 1.0.2 · [Changelog](CHANGELOG.md) · MIT licensed · by ELD Technologies
+Version 1.1.0 · [Changelog](CHANGELOG.md) · MIT licensed · by ELD Technologies
 
-The ELD logo as roughly 4,800 voxels, rendered in 3D inside the terminal like
-Omarchy's own screensaver. Each terminal cell shows two truecolor pixels, drawn
-with the `▀` half-block character.
+The ELD logo as roughly 4,800 voxels, rendered in 3D as a native Wayland
+layer-shell screensaver for Omarchy 4.6+ — with a truecolor half-block (`▀`)
+terminal mode built in for quick previews.
 
 **It follows your Omarchy theme.** Every color comes from the active theme's
 `colors.toml`: logo, sky, floor and glow. If you switch themes while it is
@@ -56,8 +56,7 @@ password).
 This script:
 
 1. builds the renderer and installs `eld-voxels`, `eld-screensaver` and
-   `eld-screensaver-launch` into `~/.local/bin`, plus a foot config into
-   `~/.local/share/eld-voxels/`;
+   `eld-screensaver-launch` into `~/.local/bin`;
 2. hooks Omarchy's idle screensaver. The idle service starts the screensaver
    with `bash -lc omarchy-launch-screensaver`, so a function of that name in
    `~/.bash_profile` (between `eld-voxels` marker comments) sends it to
@@ -76,33 +75,29 @@ before. They live in `~/.config/omarchy/shell.json` and the Omarchy menu.
 
 ```bash
 eld-voxels                     # preview in the current terminal
+eld-voxels --wayland           # fullscreen native Wayland preview
 eld-voxels --act galaxy        # start with a particular act
 eld-screensaver-launch force   # full screen on every monitor, like idle does
 ```
 
-In preview mode, `n` skips to the next act and `p` switches palette. Any other
-key quits. As a screensaver it quits on any key, on mouse movement, or when
-focus moves away. Then it closes the screensaver windows on all monitors.
+In preview mode (terminal or `--wayland`), `n` skips to the next act and `p`
+switches palette. Any other key quits. As a screensaver it runs directly on
+Wayland's overlay layer across every monitor and quits on any key, pointer
+movement/click, touch, focus loss, or when the session locks.
 
 ### Tuning
 
 `eld-screensaver-launch` reads these environment variables. The idle service
 launches it from a login shell, so export them in `~/.bash_profile`:
 
-| variable               | default | effect                                                       |
-|------------------------|---------|--------------------------------------------------------------|
-| `ELD_VOXELS_FONT_SIZE` | `6`     | terminal font size. Smaller means sharper but choppier       |
-| `ELD_VOXELS_FPS`       | `30`    | target frame rate                                            |
+| variable               | default | effect                                                                 |
+|------------------------|---------|------------------------------------------------------------------------|
+| `ELD_VOXELS_FPS`       | `60`    | target frame rate (compositor-paced via Wayland frame callbacks)       |
+| `ELD_VOXELS_WIDTH`     | `960`   | max render width in pixels, hardware-scaled by Hyprland (`0` = native) |
 
-The real limit is the terminal. foot repaints the grid on the CPU, and the
-number of cells decides how often it can show a new frame. These are
-foot's own render timings on a 4K screen:
-
-| font size | canvas    | frames foot actually shows |
-|-----------|-----------|----------------------------|
-| 4         | 640×288   | ~10 fps                    |
-| 5         | 480×240   | ~16 fps                    |
-| 6         | 384×196   | ~28 fps (default)          |
+Because screensaver mode renders directly into double-buffered Wayland shared
+memory and lets Hyprland scale the surface on the GPU (`wp_viewporter`), it is
+no longer capped by terminal cell repaints and runs smoothly at 60 fps.
 
 ## Using a different logo
 
@@ -126,15 +121,18 @@ A dependency-free Rust CPU renderer (`src/`):
   phases: *morph* from a snapshot toward a target shape (which may be moving),
   *hold* a shape, or run a small *explode* physics simulation. Every act starts
   and ends with the logo assembled, so acts can play in any order.
-- `render.rs`: the floor pass (one ray per row, since the camera never rolls),
-  a soft shadow map projected along the light, mirrored voxels for
+- `render.rs` & `pool.rs`: the floor pass (one ray per row, since the camera
+  never rolls), a soft shadow map projected along the light, mirrored voxels for
   reflections, and a z-buffered cube rasterizer with perspective-correct face
-  outlines. After that come dust, meteors, a 4× downsampled bloom and
-  tonemapping. Projection runs on one thread. Rasterization and the per-pixel
-  passes run in screen bands across up to 4 threads.
-- `term.rs`: turns pairs of pixels into `▀` cells and only re-sends cells that
-  changed. Each frame is wrapped in synchronized-update escapes, and a writer
-  thread streams it while the next frame renders.
+  outlines. After that come dust, meteors, a 4× downsampled bloom and a fused
+  tonemap/vignette pass. Projection, rasterization, and pixel passes run across
+  a persistent worker thread pool.
+- `wayland.rs`: pure-Rust Wayland client speaking `zwlr_layer_shell_v1`,
+  `wp_viewporter`, and `wl_shm` directly over the compositor socket, rendering
+  directly into double-buffered `XRGB8888` shared-memory surfaces per output.
+- `term.rs`: turns pairs of pixels into `▀`/`▄`/`█` cells for terminal previews
+  and only re-sends cells that changed, wrapped in synchronized-update escapes
+  on a background writer thread with recycled buffers.
 
 Developer options:
 

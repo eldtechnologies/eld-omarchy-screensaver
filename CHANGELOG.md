@@ -3,6 +3,35 @@
 All notable changes to this screensaver. The version is set in `Cargo.toml`;
 `eld-voxels --version` reads it from there.
 
+## 1.1.0 — 2026-12-07
+
+- **Omarchy 4.6 compatibility (native Wayland layer-shell):** Omarchy 4.6
+  replaced its terminal-based screensaver with a native Wayland layer-shell
+  binary and removed the old `org.omarchy.screensaver` Hyprland window rules
+  and terminal screensaver configs. `eld-voxels --screensaver` now renders
+  directly onto `zwlr_layer_shell_v1` overlay surfaces per monitor via
+  double-buffered `wl_shm` + `wp_viewporter` hardware scaling (still with zero
+  external Rust dependencies), running at 60 fps by default with no terminal
+  emulator overhead, no Hyprland window rules, and native cursor hiding.
+- **Omarchy 4.6 idle & lock integration:** `eld-screensaver-launch` now runs
+  `eld-voxels` directly in the foreground so Omarchy's idle service can stop it
+  cleanly on app inhibit, uses an advisory lockfile to prevent duplicate
+  instances, and exits automatically when the Omarchy lock screen activates.
+- **Performance optimizations (~2.5×–3.3× faster CPU rendering):**
+  - Persistent zero-dependency worker thread pool (replaces 6×/frame
+    `std::thread::scope` spawns).
+  - Parallel voxel projection with per-band quad binning, precomputed rotation
+    axes, view-space linear corner projection, opposite-face culling, and
+    horizon-clipped reflection passes.
+  - Direct-write main voxel rasterizer with convex scanline early-exit and
+    division-free edge outline tests.
+  - Region-of-interest shadow clearing/blurring, row-major vertical box blurs,
+    fast division-free floor grid stepping, and fused bloom upsample + vignette
+    + tonemap writing directly to RGB24 or Wayland `XRGB8888`.
+  - Faster terminal diff encoder for preview mode using a compile-time decimal
+    lookup table, `▄`/`█` color-reuse glyphs, relative cursor moves, and
+    recycled frame buffers.
+
 ## 1.0.2 — 2026-11-11
 
 - The screensaver works again on Omarchy 4.5. Omarchy now sends screensaver
