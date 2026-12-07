@@ -1,6 +1,6 @@
 # ELD Voxels: an Omarchy screensaver
 
-Version 1.1.0 · [Changelog](CHANGELOG.md) · MIT licensed · by ELD Technologies
+Version 1.2.0 · [Changelog](CHANGELOG.md) · MIT licensed · by ELD Technologies
 
 The ELD logo as roughly 4,800 voxels, rendered in 3D as a native Wayland
 layer-shell screensaver for Omarchy 4.6+ — with a truecolor half-block (`▀`)
@@ -90,14 +90,17 @@ movement/click, touch, focus loss, or when the session locks.
 `eld-screensaver-launch` reads these environment variables. The idle service
 launches it from a login shell, so export them in `~/.bash_profile`:
 
-| variable               | default | effect                                                                 |
-|------------------------|---------|------------------------------------------------------------------------|
-| `ELD_VOXELS_FPS`       | `60`    | target frame rate (compositor-paced via Wayland frame callbacks)       |
-| `ELD_VOXELS_WIDTH`     | `960`   | max render width in pixels, hardware-scaled by Hyprland (`0` = native) |
+| variable               | default | effect                                                                    |
+|------------------------|---------|---------------------------------------------------------------------------|
+| `ELD_VOXELS_RENDERER`  | `auto`  | `auto` (GPU with automatic CPU fallback), `gpu` (GLES 3.0), or `cpu`      |
+| `ELD_VOXELS_FPS`       | `60`    | target frame rate (compositor-paced via Wayland frame callbacks)          |
+| `ELD_VOXELS_WIDTH`     | unset   | max render width in pixels (default: native physical on GPU, 960 on CPU)  |
 
-Because screensaver mode renders directly into double-buffered Wayland shared
-memory and lets Hyprland scale the surface on the GPU (`wp_viewporter`), it is
-no longer capped by terminal cell repaints and runs smoothly at 60 fps.
+On machines with a hardware GPU (Intel, AMD, NVIDIA, Apple Silicon), screensaver
+mode automatically uses the OpenGL ES 3.0 (`wayland-egl`) renderer at native
+physical resolution with minimal CPU usage. On VMs or software-rendered sessions
+it falls back transparently to the multi-threaded CPU `wl_shm` renderer scaled
+by Hyprland (`wp_viewporter`).
 
 ## Using a different logo
 
@@ -127,9 +130,15 @@ A dependency-free Rust CPU renderer (`src/`):
   outlines. After that come dust, meteors, a 4× downsampled bloom and a fused
   tonemap/vignette pass. Projection, rasterization, and pixel passes run across
   a persistent worker thread pool.
-- `wayland.rs`: pure-Rust Wayland client speaking `zwlr_layer_shell_v1`,
-  `wp_viewporter`, and `wl_shm` directly over the compositor socket, rendering
-  directly into double-buffered `XRGB8888` shared-memory surfaces per output.
+- `gpu.rs` & `gl_ffi.rs`: zero-dependency dynamic FFI (`dlopen`) for
+  `libwayland-client`, `libwayland-egl`, `libEGL`, and `libGLESv2`. Renders all
+  voxels in one instanced draw call plus fragment shaders for the floor, soft
+  shadows, reflections, stars, motes, bloom, and tonemapping at native HiDPI
+  resolution (`wp_fractional_scale_v1`), falling back automatically to
+  `wayland.rs` if no hardware GPU is available.
+- `wayland.rs`: pure-Rust CPU fallback Wayland client speaking
+  `zwlr_layer_shell_v1`, `wp_viewporter`, and `wl_shm` directly over the
+  compositor socket into double-buffered `XRGB8888` shared-memory surfaces.
 - `term.rs`: turns pairs of pixels into `▀`/`▄`/`█` cells for terminal previews
   and only re-sends cells that changed, wrapped in synchronized-update escapes
   on a background writer thread with recycled buffers.

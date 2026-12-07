@@ -3,6 +3,24 @@
 All notable changes to this screensaver. The version is set in `Cargo.toml`;
 `eld-voxels --version` reads it from there.
 
+## 1.2.0 — 2026-12-07
+
+- **Hardware-accelerated OpenGL ES 3.0 GPU renderer (`wayland-egl`) with
+  automatic CPU fallback:** In Wayland screensaver and preview modes,
+  `eld-voxels` now defaults to `--renderer auto`:
+  - Dynamically loads `libwayland-client`, `libwayland-egl`, `libEGL`, and
+    `libGLESv2` at runtime (still zero Cargo dependencies).
+  - Automatically detects real GPU hardware and falls back seamlessly to the
+    optimized CPU `wl_shm` renderer when Omarchy is in software-rendering mode,
+    on software GL (`llvmpipe`/`softpipe`/`swrast`), or if EGL is unavailable.
+  - Renders all ~4,800 voxels in a single instanced draw call with GLSL shaders
+    for the reflective synthwave floor, soft shadows, anti-aliased outlines,
+    stars, meteors, dust motes, bloom, and tonemapping at native physical
+    display resolution (using `wp_fractional_scale_v1` + `wp_viewporter`).
+  - Override anytime with `--renderer gpu|cpu|auto` or `ELD_VOXELS_RENDERER`.
+- `install.sh` builds with `-C target-cpu=native` by default so CPU fallback
+  and terminal previews also benefit from host SIMD/FMA instructions.
+
 ## 1.1.0 — 2026-12-07
 
 - **Omarchy 4.6 compatibility (native Wayland layer-shell):** Omarchy 4.6
