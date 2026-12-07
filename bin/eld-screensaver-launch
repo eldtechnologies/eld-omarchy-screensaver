@@ -5,7 +5,7 @@
 
 BIN_DIR=$(dirname "$(readlink -f "$0")")
 FPS=${ELD_VOXELS_FPS:-60}
-WIDTH=${ELD_VOXELS_WIDTH:-960}
+RENDERER=${ELD_VOXELS_RENDERER:-auto}
 
 force=false
 args=()
@@ -26,6 +26,11 @@ if [[ $(omarchy-shell lock isLocked 2>/dev/null) == "true" ]]; then
   exit 0
 fi
 
+cmd=("$BIN_DIR/eld-voxels" --screensaver --renderer "$RENDERER" --fps "$FPS")
+if [[ -n ${ELD_VOXELS_WIDTH:-} ]]; then
+  cmd+=(--render-width "$ELD_VOXELS_WIDTH")
+fi
+
 # Run directly in the foreground as a native Wayland layer-shell overlay per
 # output, matching Omarchy 4.6's native screensaver lifecycle.
-exec "$BIN_DIR/eld-voxels" --screensaver --fps "$FPS" --render-width "$WIDTH" "${args[@]}"
+exec "${cmd[@]}" "${args[@]}"

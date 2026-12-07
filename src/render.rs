@@ -8,15 +8,15 @@ use crate::theme::{lerp, scale, Rgb, WHITE};
 
 pub struct Camera {
     pub pos: V3,
-    right: V3,
-    up: V3,
-    fwd: V3,
-    f: f32,
-    f_aspect: f32,
-    cx: f32,
-    cy: f32,
+    pub right: V3,
+    pub up: V3,
+    pub fwd: V3,
+    pub f: f32,
+    pub f_aspect: f32,
+    pub cx: f32,
+    pub cy: f32,
     /// Height / width of one output pixel.
-    aspect: f32,
+    pub aspect: f32,
 }
 
 impl Camera {
@@ -105,9 +105,80 @@ struct Mote {
     phase: f32,
 }
 
-const SHADOW_RES: f32 = 2.0; // cells per world unit
-const SHADOW_W: usize = 300;
-const SHADOW_H: usize = 220;
+pub const SHADOW_RES: f32 = 2.0; // cells per world unit
+pub const SHADOW_W: usize = 300;
+pub const SHADOW_H: usize = 220;
+
+/// Reusable CPU soft shadow builder shared by the CPU and GPU renderers.
+pub struct ShadowGrid {
+    pub data: Vec<f32>,
+    tmp: Vec<f32>,
+    pub bbox: (usize, usize, usize, usize),
+}
+
+impl ShadowGrid {
+    pub fn new() -> ShadowGrid {
+        ShadowGrid {
+            data: vec![0.0; SHADOW_W * SHADOW_H],
+            tmp: vec![0.0; SHADOW_W * SHADOW_H],
+            bbox: (0, SHADOW_W, 0, SHADOW_H),
+        }
+    }
+
+    pub fn build(&mut self, scene: &Scene, light: V3) {
+        let (px0, px1, pz0, pz1) = self.bbox;
+        if px0 < px1 && pz0 < pz1 {
+            for z in pz0..pz1 {
+                self.data[z * SHADOW_W + px0..z * SHADOW_W + px1].fill(0.0);
+            }
+        }
+        let lx_ly = light.x / light.y;
+        let lz_ly = light.z / light.y;
+        let (ox, oz) = (SHADOW_W as f32 * 0.5, SHADOW_H as f32 * 0.5);
+        let (mut min_x, mut max_x, mut min_z, mut max_z) = (SHADOW_W, 0usize, SHADOW_H, 0usize);
+
+        for v in &scene.voxels {
+            let y = v.pos.y;
+            if !(0.0..80.0).contains(&y) || v.scale < 0.05 {
+                continue;
+            }
+            let x = (v.pos.x - lx_ly * y) * SHADOW_RES + ox;
+            let z = (v.pos.z - lz_ly * y) * SHADOW_RES + oz;
+            let xi = x as i32;
+            let zi = z as i32;
+            let k = v.scale * (1.0 - y * (1.0 / 80.0)) * 0.5;
+            for dz in 0..2 {
+                let sz = (zi + dz) as usize;
+                if sz < SHADOW_H {
+                    let row = sz * SHADOW_W;
+                    for dx in 0..2 {
+                        let sx = (xi + dx) as usize;
+                        if sx < SHADOW_W {
+                            self.data[row + sx] += k;
+                            if sx < min_x { min_x = sx; }
+                            if sx >= max_x { max_x = sx + 1; }
+                            if sz < min_z { min_z = sz; }
+                            if sz >= max_z { max_z = sz + 1; }
+                        }
+                    }
+                }
+            }
+        }
+
+        if min_x >= max_x || min_z >= max_z {
+            self.bbox = (0, 0, 0, 0);
+            return;
+        }
+        let x0 = min_x.saturating_sub(4);
+        let x1 = (max_x + 4).min(SHADOW_W);
+        let z0 = min_z.saturating_sub(4);
+        let z1 = (max_z + 4).min(SHADOW_H);
+        self.bbox = (x0, x1, z0, z1);
+
+        box_blur_f32_roi(&mut self.data, &mut self.tmp, SHADOW_W, x0, x1, z0, z1, 2);
+        box_blur_f32_roi(&mut self.data, &mut self.tmp, SHADOW_W, x0, x1, z0, z1, 2);
+    }
+}
 
 pub struct Renderer {
     pub w: usize,

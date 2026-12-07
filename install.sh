@@ -26,7 +26,8 @@ if ! command -v cargo >/dev/null; then
   fi
 fi
 
-cargo build --release
+# Build with host CPU instructions (AVX2/FMA/NEON) when compiling locally.
+RUSTFLAGS="${RUSTFLAGS:--C target-cpu=native}" cargo build --release
 
 install -Dm755 target/release/eld-voxels "$BIN/eld-voxels"
 install -Dm755 bin/eld-screensaver "$BIN/eld-screensaver"

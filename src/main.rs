@@ -4,6 +4,8 @@
 //! mode (`--screensaver` / `--wayland`), or renders half-block truecolor pixels
 //! directly in the current terminal for quick previews.
 
+mod gl_ffi;
+mod gpu;
 mod math;
 mod png;
 mod pool;
@@ -19,6 +21,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use gpu::{GpuError, GpuOpts, RenderBackend};
 use render::{Camera, Renderer};
 use scene::{Scene, ACTS, EMBEDDED_MASK};
 use term::{Encoder, QUIT, RESIZED};
@@ -35,9 +38,11 @@ usage: eld-voxels [options]
                        monitor; exits on any key, pointer/touch input, or lock
   --wayland            fullscreen Wayland layer-shell preview (n = next act,
                        p = next palette, any other key/click quits)
+  --renderer MODE      Wayland renderer: auto (default: GPU with CPU fallback),
+                       gpu (OpenGL ES 3.0), or cpu (software wl_shm)
   --terminal           render in the current terminal (even with --screensaver)
-  --render-width N     max render dimension for Wayland mode, hardware-scaled
-                       to output size (default 960; 0 = native output size)
+  --render-width N     max render dimension for Wayland mode (default: native
+                       physical resolution on GPU, 960 on CPU; 0 = native)
   --fps N              target frame rate (default 60 in Wayland, 30 in terminal)
   --mask FILE          logo mask ('#' = voxel), see tools/png2mask.py
   --depth N            extrusion depth in voxels (default 5)
@@ -61,7 +66,8 @@ struct Opts {
     screensaver: bool,
     wayland: bool,
     terminal: bool,
-    render_width: usize,
+    renderer: RenderBackend,
+    render_width: Option<usize>,
     fps: Option<f32>,
     mask: String,
     depth: usize,
@@ -77,15 +83,28 @@ struct Opts {
     stats: Option<String>,
 }
 
+fn parse_backend(s: &str) -> Result<RenderBackend, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "auto" => Ok(RenderBackend::Auto),
+        "gpu" | "gl" | "gles" | "egl" => Ok(RenderBackend::Gpu),
+        "cpu" | "shm" | "software" => Ok(RenderBackend::Cpu),
+        _ => Err(format!("bad --renderer {s} (expected auto, gpu, or cpu)")),
+    }
+}
+
 fn parse_args() -> Result<Opts, String> {
     let default_render_width = std::env::var("ELD_VOXELS_WIDTH")
         .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(960);
+        .and_then(|v| v.parse().ok());
+    let default_backend = std::env::var("ELD_VOXELS_RENDERER")
+        .ok()
+        .and_then(|v| parse_backend(&v).ok())
+        .unwrap_or(RenderBackend::Auto);
     let mut o = Opts {
         screensaver: false,
         wayland: false,
         terminal: false,
+        renderer: default_backend,
         render_width: default_render_width,
         fps: None,
         mask: EMBEDDED_MASK.to_string(),
@@ -118,8 +137,9 @@ fn parse_args() -> Result<Opts, String> {
             }
             "--screensaver" => o.screensaver = true,
             "--wayland" => o.wayland = true,
+            "--renderer" => o.renderer = parse_backend(&val()?)?,
             "--terminal" => o.terminal = true,
-            "--render-width" => o.render_width = val()?.parse().map_err(|_| "bad --render-width")?,
+            "--render-width" => o.render_width = Some(val()?.parse().map_err(|_| "bad --render-width")?),
             "--fps" => o.fps = Some(val()?.parse().map_err(|_| "bad --fps")?),
             "--mask" => {
                 let path = val()?;
@@ -219,10 +239,33 @@ fn main() {
 
     let use_wayland = (o.wayland || o.screensaver) && !o.terminal;
     if use_wayland {
+        let fps = o.fps.unwrap_or(60.0);
+        if o.renderer != RenderBackend::Cpu {
+            let gopts = GpuOpts {
+                screensaver: o.screensaver,
+                fps,
+                max_width: o.render_width,
+                seed: o.seed,
+                duration: o.duration,
+                stats: o.stats.clone(),
+                allow_software_gl: o.renderer == RenderBackend::Gpu,
+            };
+            match gpu::run(&gopts, scene) {
+                Ok(()) => return,
+                Err(GpuError::Fallback(_)) if o.renderer == RenderBackend::Auto => {
+                    // Rebuild scene cleanly and fall back to the optimized CPU wl_shm backend.
+                    scene = Scene::new(&o.mask, o.depth, o.seed, o.act);
+                }
+                Err(GpuError::Fallback(e)) | Err(GpuError::Fatal(e)) => {
+                    eprintln!("eld-voxels: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         let wopts = wayland::WaylandOpts {
             screensaver: o.screensaver,
-            fps: o.fps.unwrap_or(60.0),
-            render_width: o.render_width,
+            fps,
+            render_width: o.render_width.unwrap_or(960),
             seed: o.seed,
             duration: o.duration,
             stats: o.stats.clone(),
