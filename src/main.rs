@@ -1,10 +1,17 @@
-//! eld-voxels — a 3D voxel screensaver for Omarchy, rendered in the terminal.
+//! eld-voxels — a 3D voxel screensaver for Omarchy.
+//!
+//! Runs natively as a Wayland layer-shell overlay per monitor in screensaver
+//! mode (`--screensaver` / `--wayland`), or renders half-block truecolor pixels
+//! directly in the current terminal for quick previews.
 
 mod math;
 mod png;
+mod pool;
 mod render;
 mod scene;
 mod term;
+mod theme;
+mod wayland;
 
 use std::io::{Read, Write};
 use std::process::Command;
@@ -16,9 +23,7 @@ use render::{Camera, Renderer};
 use scene::{Scene, ACTS, EMBEDDED_MASK};
 use term::{Encoder, QUIT, RESIZED};
 
-mod theme;
-
-/// Why the main loop stopped, for --stats: 1 terminal closed, 2 focus lost, 3 input.
+/// Why the main loop stopped, for --stats: 1 terminal closed, 2 focus/lock lost, 3 input.
 static QUIT_REASON: AtomicU8 = AtomicU8::new(0);
 
 const HELP: &str = "\
@@ -26,9 +31,14 @@ eld-voxels — 3D voxel logo screensaver for Omarchy
 
 usage: eld-voxels [options]
 
-  --screensaver        exit on any key or mouse movement, or when the window
-                       loses focus (used by the Omarchy integration)
-  --fps N              target frame rate (default 30)
+  --screensaver        fullscreen Wayland layer-shell screensaver on every
+                       monitor; exits on any key, pointer/touch input, or lock
+  --wayland            fullscreen Wayland layer-shell preview (n = next act,
+                       p = next palette, any other key/click quits)
+  --terminal           render in the current terminal (even with --screensaver)
+  --render-width N     max render dimension for Wayland mode, hardware-scaled
+                       to output size (default 960; 0 = native output size)
+  --fps N              target frame rate (default 60 in Wayland, 30 in terminal)
   --mask FILE          logo mask ('#' = voxel), see tools/png2mask.py
   --depth N            extrusion depth in voxels (default 5)
   --act NAME           start with this act: wave explode globe torus vortex galaxy helix
@@ -49,7 +59,10 @@ keys (preview mode): n = next act, p = next palette, anything else quits
 
 struct Opts {
     screensaver: bool,
-    fps: f32,
+    wayland: bool,
+    terminal: bool,
+    render_width: usize,
+    fps: Option<f32>,
     mask: String,
     depth: usize,
     act: Option<&'static str>,
@@ -65,13 +78,23 @@ struct Opts {
 }
 
 fn parse_args() -> Result<Opts, String> {
+    let default_render_width = std::env::var("ELD_VOXELS_WIDTH")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(960);
     let mut o = Opts {
         screensaver: false,
-        fps: 30.0,
+        wayland: false,
+        terminal: false,
+        render_width: default_render_width,
+        fps: None,
         mask: EMBEDDED_MASK.to_string(),
         depth: 5,
         act: None,
-        seed: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1),
+        seed: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1),
         snapshot: None,
         at: 8.0,
         size: (640, 360),
@@ -94,7 +117,10 @@ fn parse_args() -> Result<Opts, String> {
                 std::process::exit(0);
             }
             "--screensaver" => o.screensaver = true,
-            "--fps" => o.fps = val()?.parse().map_err(|_| "bad --fps")?,
+            "--wayland" => o.wayland = true,
+            "--terminal" => o.terminal = true,
+            "--render-width" => o.render_width = val()?.parse().map_err(|_| "bad --render-width")?,
+            "--fps" => o.fps = Some(val()?.parse().map_err(|_| "bad --fps")?),
             "--mask" => {
                 let path = val()?;
                 o.mask = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
@@ -135,6 +161,7 @@ fn main() {
 
     if let Some(path) = &o.snapshot {
         let (w, h) = o.size;
+        let fps = o.fps.unwrap_or(30.0);
         let mut r = Renderer::new(w, h, o.aspect, o.seed);
         let dt = 1.0 / 30.0;
         while scene.time < o.at {
@@ -142,7 +169,7 @@ fn main() {
         }
         for n in 0..o.frames {
             if n > 0 {
-                let target = scene.time + 1.0 / o.fps;
+                let target = scene.time + 1.0 / fps;
                 while scene.time < target - 1e-4 {
                     scene.update((target - scene.time).min(dt));
                 }
@@ -160,19 +187,21 @@ fn main() {
 
     if let Some(frames) = o.bench {
         let (w, h) = o.size;
+        let fps = o.fps.unwrap_or(30.0);
         let mut r = Renderer::new(w, h, 1.0, o.seed);
         let mut enc = Encoder::new(w, h / 2);
         let mut out = std::io::stdout().lock();
         let (mut render_t, mut bytes) = (Duration::ZERO, 0usize);
+        let mut frame_buf = Vec::new();
         let start = Instant::now();
         for _ in 0..frames {
-            scene.update(1.0 / o.fps);
+            scene.update(1.0 / fps);
             let t0 = Instant::now();
             r.render(&scene, &Camera::orbit(&scene, scene.time, w, h, 1.0));
             render_t += t0.elapsed();
-            let data = enc.encode(&r.out, h);
-            bytes += data.len();
-            out.write_all(&data).ok();
+            enc.encode_into(&r.out, h, &mut frame_buf);
+            bytes += frame_buf.len();
+            out.write_all(&frame_buf).ok();
         }
         out.flush().ok();
         let n = frames.max(1) as f64;
@@ -188,16 +217,34 @@ fn main() {
         return;
     }
 
-    run(o, scene);
+    let use_wayland = (o.wayland || o.screensaver) && !o.terminal;
+    if use_wayland {
+        let wopts = wayland::WaylandOpts {
+            screensaver: o.screensaver,
+            fps: o.fps.unwrap_or(60.0),
+            render_width: o.render_width,
+            seed: o.seed,
+            duration: o.duration,
+            stats: o.stats.clone(),
+        };
+        if let Err(e) = wayland::run(&wopts, scene) {
+            eprintln!("eld-voxels: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    run_terminal(o, scene);
 }
 
-fn run(o: Opts, mut scene: Scene) {
+fn run_terminal(o: Opts, mut scene: Scene) {
     term::install_signal_handlers();
     let raw = term::RawMode::enable();
 
-    // A writer thread owns stdout, so the next frame renders while the
-    // terminal is still chewing on the previous one.
+    // A writer thread owns stdout and recycles frame buffers back to the main thread
+    // so rendering and terminal I/O overlap with zero per-frame allocations.
     let (frame_tx, frame_rx) = mpsc::sync_channel::<Vec<u8>>(1);
+    let (recycle_tx, recycle_rx) = mpsc::channel::<Vec<u8>>();
     let writer = std::thread::spawn(move || {
         let mut out = std::io::stdout().lock();
         for data in frame_rx {
@@ -206,6 +253,7 @@ fn run(o: Opts, mut scene: Scene) {
                 QUIT.store(true, Ordering::SeqCst);
                 break;
             }
+            let _ = recycle_tx.send(data);
         }
     });
     let send = |data: Vec<u8>| frame_tx.send(data).is_ok();
@@ -230,10 +278,17 @@ fn run(o: Opts, mut scene: Scene) {
     });
 
     if o.screensaver {
-        // Like the stock Omarchy screensaver: quit once focus moves elsewhere.
+        // Quit once focus moves elsewhere or the Omarchy lock screen activates.
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(2));
-            loop {
+            while !QUIT.load(Ordering::SeqCst) {
+                if let Ok(res) = Command::new("omarchy-shell").args(["lock", "isLocked"]).output() {
+                    if res.status.success() && String::from_utf8_lossy(&res.stdout).trim() == "true" {
+                        QUIT_REASON.store(2, Ordering::SeqCst);
+                        QUIT.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                }
                 if let Ok(res) = Command::new("hyprctl").args(["activewindow", "-j"]).output() {
                     if res.status.success() && !String::from_utf8_lossy(&res.stdout).contains("org.omarchy.screensaver") {
                         QUIT_REASON.store(2, Ordering::SeqCst);
@@ -247,7 +302,7 @@ fn run(o: Opts, mut scene: Scene) {
     }
 
     let started = Instant::now();
-    let frame = Duration::from_secs_f32(1.0 / o.fps.max(1.0));
+    let frame = Duration::from_secs_f32(1.0 / o.fps.unwrap_or(30.0).max(1.0));
     let mut state: Option<(Renderer, Encoder, usize, usize)> = None;
     let mut last = Instant::now();
     let mut check_size = 0;
@@ -292,7 +347,8 @@ fn run(o: Opts, mut scene: Scene) {
         scene.update(dt);
         let cam = Camera::orbit(&scene, scene.time, r.w, r.h, r.aspect);
         r.render(&scene, &cam);
-        let data = enc.encode(&r.out, r.h);
+        let mut data = recycle_rx.try_recv().unwrap_or_default();
+        enc.encode_into(&r.out, r.h, &mut data);
         stream_bytes += data.len();
         busy_render += t0.elapsed();
         let tw = Instant::now();

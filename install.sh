@@ -7,7 +7,6 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
 BIN=$HOME/.local/bin
-DATA=${XDG_DATA_HOME:-$HOME/.local/share}/eld-voxels
 PROFILE=$HOME/.bash_profile
 MENU=$HOME/.config/omarchy/extensions/omarchy-menu.jsonc
 BEGIN="# >>> eld-voxels screensaver >>>"
@@ -32,7 +31,6 @@ cargo build --release
 install -Dm755 target/release/eld-voxels "$BIN/eld-voxels"
 install -Dm755 bin/eld-screensaver "$BIN/eld-screensaver"
 install -Dm755 bin/eld-screensaver-launch "$BIN/eld-screensaver-launch"
-install -Dm644 config/foot.ini "$DATA/foot.ini"
 echo "Installed eld-voxels, eld-screensaver and eld-screensaver-launch to $BIN"
 
 [[ ${1:-} == "--no-hook" ]] && exit 0
@@ -57,7 +55,15 @@ HOOK
 echo "Hooked Omarchy's idle screensaver in $PROFILE"
 
 # Point the menu's System > Screensaver entry at it too.
-if [[ -f $MENU ]] && ! grep -q "eld-screensaver-launch" "$MENU"; then
+if [[ ! -f $MENU ]]; then
+  mkdir -p "$(dirname "$MENU")"
+  if [[ -f /usr/share/omarchy/config/omarchy/extensions/omarchy-menu.jsonc ]]; then
+    cp /usr/share/omarchy/config/omarchy/extensions/omarchy-menu.jsonc "$MENU"
+  else
+    printf '{\n}\n' >"$MENU"
+  fi
+fi
+if ! grep -q "eld-screensaver-launch" "$MENU"; then
   entry="  \"system.screensaver\": {\"icon\":\"󱄄\",\"label\":\"Screensaver\",\"action\":\"$BIN/eld-screensaver-launch force\"},"
   # Insert before the final closing brace.
   last=$(grep -n '^}' "$MENU" | tail -1 | cut -d: -f1)
@@ -66,5 +72,6 @@ if [[ -f $MENU ]] && ! grep -q "eld-screensaver-launch" "$MENU"; then
 fi
 
 echo
-echo "Preview it now:  eld-voxels            (n = next act, p = palette, any other key quits)"
-echo "Full screen:     eld-screensaver-launch force"
+echo "Preview (terminal): eld-voxels            (n = next act, p = palette, any other key quits)"
+echo "Preview (Wayland):  eld-voxels --wayland  (fullscreen native overlay)"
+echo "Screensaver:        eld-screensaver-launch force"

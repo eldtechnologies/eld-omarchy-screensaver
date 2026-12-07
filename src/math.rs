@@ -15,9 +15,11 @@ pub const fn v3(x: f32, y: f32, z: f32) -> V3 {
 }
 
 impl V3 {
+    #[inline(always)]
     pub fn dot(self, o: V3) -> f32 {
         self.x * o.x + self.y * o.y + self.z * o.z
     }
+    #[inline(always)]
     pub fn cross(self, o: V3) -> V3 {
         v3(
             self.y * o.z - self.z * o.y,
@@ -25,9 +27,11 @@ impl V3 {
             self.x * o.y - self.y * o.x,
         )
     }
+    #[inline(always)]
     pub fn len(self) -> f32 {
         self.dot(self).sqrt()
     }
+    #[inline(always)]
     pub fn norm(self) -> V3 {
         let l = self.len();
         if l > 1e-9 {
@@ -36,6 +40,7 @@ impl V3 {
             self
         }
     }
+    #[inline(always)]
     pub fn lerp(self, o: V3, t: f32) -> V3 {
         self + (o - self) * t
     }
@@ -43,29 +48,34 @@ impl V3 {
 
 impl Add for V3 {
     type Output = V3;
+    #[inline(always)]
     fn add(self, o: V3) -> V3 {
         v3(self.x + o.x, self.y + o.y, self.z + o.z)
     }
 }
 impl AddAssign for V3 {
+    #[inline(always)]
     fn add_assign(&mut self, o: V3) {
         *self = *self + o;
     }
 }
 impl Sub for V3 {
     type Output = V3;
+    #[inline(always)]
     fn sub(self, o: V3) -> V3 {
         v3(self.x - o.x, self.y - o.y, self.z - o.z)
     }
 }
 impl Mul<f32> for V3 {
     type Output = V3;
+    #[inline(always)]
     fn mul(self, s: f32) -> V3 {
         v3(self.x * s, self.y * s, self.z * s)
     }
 }
 impl Neg for V3 {
     type Output = V3;
+    #[inline(always)]
     fn neg(self) -> V3 {
         v3(-self.x, -self.y, -self.z)
     }
@@ -76,23 +86,45 @@ impl Neg for V3 {
 pub struct M3(pub [[f32; 3]; 3]);
 
 impl M3 {
-    pub const IDENTITY: M3 = M3([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-
     pub fn rx(a: f32) -> M3 {
         let (s, c) = a.sin_cos();
         M3([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
-    }
-    pub fn ry(a: f32) -> M3 {
-        let (s, c) = a.sin_cos();
-        M3([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
     }
     pub fn rz(a: f32) -> M3 {
         let (s, c) = a.sin_cos();
         M3([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
     }
-    /// Euler angles applied X first, then Y, then Z (R = Rz * Ry * Rx).
-    pub fn euler(r: V3) -> M3 {
-        M3::rz(r.z) * M3::ry(r.y) * M3::rx(r.x)
+    pub const IDENTITY_COLS: [V3; 3] = [v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)];
+
+    /// Fast closed-form columns of `Rz(r.z) * Ry(r.y) * Rx(r.x)`.
+    #[inline]
+    pub fn euler_cols(r: V3) -> [V3; 3] {
+        let (sx, cx) = r.x.sin_cos();
+        let (sy, cy) = r.y.sin_cos();
+        let (sz, cz) = r.z.sin_cos();
+        let cz_sy = cz * sy;
+        let sz_sy = sz * sy;
+        [
+            v3(cz * cy, sz * cy, -sy),
+            v3(cz_sy * sx - sz * cx, sz_sy * sx + cz * cx, cy * sx),
+            v3(cz_sy * cx + sz * sx, sz_sy * cx - cz * sx, cy * cx),
+        ]
+    }
+    /// Extract the 3 column vectors (rotated local X, Y, Z axes).
+    #[inline(always)]
+    pub fn cols(&self) -> [V3; 3] {
+        let m = &self.0;
+        [
+            v3(m[0][0], m[1][0], m[2][0]),
+            v3(m[0][1], m[1][1], m[2][1]),
+            v3(m[0][2], m[1][2], m[2][2]),
+        ]
+    }
+    /// Inverse of `euler` directly from column vectors.
+    #[inline]
+    pub fn cols_to_euler(c: &[V3; 3]) -> V3 {
+        let y = (-c[0].z).clamp(-1.0, 1.0).asin();
+        v3(c[1].z.atan2(c[2].z), y, c[0].y.atan2(c[0].x))
     }
     /// Inverse of `euler`.
     pub fn to_euler(&self) -> V3 {
@@ -100,6 +132,7 @@ impl M3 {
         let y = (-m[2][0]).clamp(-1.0, 1.0).asin();
         v3(m[2][1].atan2(m[2][2]), y, m[1][0].atan2(m[0][0]))
     }
+    #[inline(always)]
     pub fn apply(&self, v: V3) -> V3 {
         let m = &self.0;
         v3(
@@ -123,14 +156,17 @@ impl Mul for M3 {
     }
 }
 
+#[inline(always)]
 pub fn clamp01(x: f32) -> f32 {
     x.clamp(0.0, 1.0)
 }
 
+#[inline(always)]
 pub fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+#[inline(always)]
 pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = clamp01((x - e0) / (e1 - e0));
     t * t * (3.0 - 2.0 * t)

@@ -59,8 +59,25 @@ fn theme_paths() -> Vec<PathBuf> {
 }
 
 impl Theme {
-    pub fn load() -> Theme {
-        Theme::read_source().map(|t| Theme::parse(&t)).unwrap_or_default()
+    /// Check if the active theme file changed (via mtime+len) and only read when modified.
+    pub fn read_source_if_changed(stamp: &mut Option<(PathBuf, Option<std::time::SystemTime>, u64)>) -> Option<Option<String>> {
+        for p in theme_paths() {
+            if let Ok(meta) = std::fs::metadata(&p) {
+                let mtime = meta.modified().ok();
+                let len = meta.len();
+                let cur = (p.clone(), mtime, len);
+                if stamp.as_ref() == Some(&cur) {
+                    return None;
+                }
+                *stamp = Some(cur);
+                return Some(std::fs::read_to_string(&p).ok());
+            }
+        }
+        if stamp.is_some() {
+            *stamp = None;
+            return Some(None);
+        }
+        None
     }
 
     /// The raw colors.toml of the active Omarchy theme, if there is one.
@@ -119,10 +136,12 @@ impl Theme {
     }
 }
 
+#[inline(always)]
 pub fn lerp(a: Rgb, b: Rgb, t: f32) -> Rgb {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
+#[inline(always)]
 pub fn scale(a: Rgb, s: f32) -> Rgb {
     [a[0] * s, a[1] * s, a[2] * s]
 }
